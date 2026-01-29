@@ -1,0 +1,343 @@
+---
+title: "Run Expectancy"
+author: "Evan Wang"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r}
+library(baseballr)
+library(tidyverse)
+
+start2025 <- "2025-03-27"
+end2025 <- "2025-09-28"
+left_side <- -(17/2 + 2.9/2)/12
+right_side <- (17/2 + 2.9/2)/12
+```
+
+Scrape pitch data for all regular season games in 2025. Include Tokyo series between the Dodgers and Cubs on March 18th and 19th. 
+
+```{r}
+# year = 2025
+# temp_data = NULL
+# # pitch_data = data.frame(matrix(ncol = 118, nrow = 0))
+# 
+# # Iterate through all possible months when an MLB game could be played
+# for(month in 3:9) {
+#   # Determine number of days in month
+#   if(month == 4 || month == 6 || month == 9) {
+#       max_day = 30
+#   } else {
+#       max_day = 31
+#      }
+#   
+#   # Iterate through all days in the current month
+#   for(day in 1:max_day) {
+#     if(month < 10) {
+#         m = paste("0", toString(month), sep = "")
+#     } else {
+#         m = toString(month)
+#     }
+#     
+#     if(day < 10) {
+#         d = paste("0",toString(day),sep="")
+#     } else {
+#         d = toString(day)
+#     }
+#     
+#     input_date = paste(toString(year), paste("-", paste(m, paste("-", d, sep=""), sep=""), sep=""), sep="")
+#     print(input_date)
+#     temp_data = try(statcast_search_pitchers(start_date = input_date, end_date = input_date))
+#     if(nrow(temp_data) > 0) {
+#         pitch_data = rbind(pitch_data, temp_data)
+#     }
+#   }
+# }
+```
+
+```{r}
+# pitch_data <- pitch_data %>% 
+#   filter(game_date >= as.Date(start2025) & game_date <= as.Date(end2025))
+
+# write.csv(pitch_data, 'pitch_data_2025_all.csv', row.names = FALSE)
+```
+
+```{r}
+# pitch_data <- read.csv('pitch_data_2025_all.csv')
+# pitch_data$game_date <- as.Date(pitch_data$game_date, format = "%Y-%m-%d")
+```
+
+```{r}
+# japan_games <- statcast_search_pitchers(start_date = "2025-03-18",
+#                                         end_date = "2025-03-19")
+# japan_games <- japan_games %>% filter(game_type == 'R')
+# japan_games
+
+# pitch_data_2025 <- rbind(japan_games, pitch_data)
+# 
+# write.csv(pitch_data_2025, 'pitch_data_2025_all_v2.csv', row.names = FALSE)
+```
+
+```{r}
+pitch_data_2025 <- read.csv('pitch_data_2025_all_v2.csv')
+```
+
+```{r}
+pitch_data_2025 %>%
+  group_by(player_name) %>%
+  summarize(appearances = n_distinct(game_date)) %>%
+  arrange(desc(appearances))
+```
+
+# Missed Calls
+
+```{r}
+drop_cols <- c("release_pos_x", "release_pos_z", "spin_dir",
+               "spin_rate_deprecated", "break_angle_deprecated",
+               "break_length_deprecated", "game_type", "stand", "p_throws",
+               "game_year", "tfs_deprecated", "tfs_zulu_deprecated",
+               "umpire", "sv_id", "vx0", "vy0", "vz0", "ax", "ay", "az",
+               "hit_distance_sc", "launch_speed", "launch_angle", 
+               "effective_speed", "release_spin_rate", "release_extension",
+               "fielder_2", "fielder_3", "fielder_4", "fielder_5", "fielder_6",
+               "fielder_7", "fielder_8", "fielder_9", "release_pos_y",
+               "estimated_ba_using_speedangle", 
+               "estimated_woba_using_speedangle", "woba_value", "woba_denom",
+               "babip_value", "iso_value", "launch_speed_angle",
+               "if_fielding_alignment", "of_fielding_alignment", "spin_axis",
+               "delta_home_win_exp", "delta_run_exp", "bat_speed",
+               "swing_length", "estimated_slg_using_speedangle",
+               "delta_pitcher_run_exp", "hyper_speed", "home_score_diff",
+               "bat_score_diff", "home_win_exp", "bat_win_exp", 
+               "age_pit_legacy", "age_bat_legacy", "age_pit", "age_bat",
+               "n_thruorder_pitcher", "n_priorpa_thisgame_player_at_bat",
+               "pitcher_days_since_prev_game", "batter_days_since_prev_game",
+               "pitcher_days_until_next_game", "batter_days_until_next_game",
+               "api_break_z_with_gravity", "api_break_x_arm",
+               "api_break_x_batter_in", "arm_angle", "attack_angle",
+               "attack_direction", "swing_path_tilt",
+               "intercept_ball_minus_batter_pos_x_inches",
+               "intercept_ball_minus_batter_pos_y_inches")
+
+df <- pitch_data_2025 %>%
+  mutate(
+    # true if pitch is called by umpire, otherwise false
+    called_pitch = description %in% c("called_strike", "ball"),
+    correct_call = case_when(
+      # correct strike call
+      called_pitch & type == "S" & (plate_x >= left_side & 
+                                      plate_x <= right_side & 
+                                      plate_z >= sz_bot & 
+                                      plate_z <= sz_top) ~ TRUE,
+      # correct ball call
+      called_pitch & type == "B" & !(plate_x >= left_side &
+                                       plate_x <= right_side &
+                                       plate_z >= sz_bot &
+                                       plate_z <= sz_top) ~ TRUE,
+      # missed call
+      called_pitch ~ FALSE,
+      # pitches not called by umpire
+      TRUE ~ NA
+    ),
+    missed_call = if_else(called_pitch & !correct_call, TRUE, FALSE, 
+                          missing = FALSE)
+  ) %>% 
+  select(-all_of(drop_cols))
+```
+
+```{r}
+df <- df %>%
+  group_by(game_pk, at_bat_number, pitcher) %>%
+  arrange(game_pk, desc(at_bat_number), desc(pitch_number)) %>%
+  mutate(
+    count_label = paste0(balls, "-", strikes)
+  ) %>%
+  ungroup()
+
+missed_by_count <- df %>%
+  group_by(count_label) %>%
+  summarize(
+    total_pitches = n(),
+    missed_calls = sum(missed_call, na.rm = TRUE),
+    # umpire calls a ball but it is actually a strike
+    missed_strikes = sum(description == "ball" & missed_call, na.rm = TRUE),
+    # umpire calls a strike but it is actually a ball
+    missed_balls   = sum(description == "called_strike" & missed_call, na.rm = TRUE),
+    missed_call_rate = missed_calls / total_pitches,
+    missed_strike_rate = missed_strikes / missed_calls,
+    missed_ball_rate = missed_balls / missed_calls
+  ) %>%
+  arrange(desc(missed_call_rate))
+
+missed_by_count
+```
+
+```{r}
+call_summary <- df %>% filter(called_pitch) %>% 
+  summarise(correct_ball = sum(description == 'ball' & correct_call, na.rm = TRUE),
+            missed_ball = sum(description == 'called_strike' & missed_call, na.rm = TRUE),
+            actual_ball = correct_ball + missed_ball,
+            # called_ball = sum(description == 'ball', na.rm = TRUE),
+            correct_strike = sum(description == 'called_strike' & correct_call, na.rm = TRUE),
+            missed_strike = sum(description == 'ball' & missed_call, na.rm = TRUE),
+            actual_strike = correct_strike + missed_strike, 
+            # called_strike = sum(description == 'called_strike', na.rm = TRUE),
+            correct_ball_pct = correct_ball / actual_ball,
+            correct_strike_pct = correct_strike / actual_strike)
+
+call_summary
+
+# write.csv(call_summary, 'call_summary.csv', row.names = FALSE)
+```
+
+## Chi-Squared Test for Independence
+
+Strictly speaking, later counts are dependent on earlier counts, so these scenarios are not totally independent. However, we will run a chi-squared test all the same. Remove observation of 4-2 count first.
+
+```{r}
+df_test <- df %>% filter(count_label != '4-2')
+missed_table <- table(df_test$count_label, df_test$missed_call)
+missed_table
+```
+
+```{r}
+chisq_test <- chisq.test(missed_table)
+chisq_test
+```
+
+## Two-Proportion Z-Test
+
+Is the missed call rate significantly different for the beginning of an at bat vs a 3-0 count? Probably not independent, but we'll ignore this.
+
+$H_{0}: p_{3-0} = p_{0-0}$
+$H_{A}: p_{3-0} \neq p_{0-0}$
+
+```{r}
+count_test <- missed_by_count %>% filter(count_label %in% c('3-0', '0-0'))
+count_test
+```
+
+$x_{3-0} = 624$
+$n_{3-0} = 7144$
+$p_{3-0} = \frac{624}{7144} = 0.0873$
+
+$x_{3-0} = 10730$
+$n_{3-0} = 182707$
+$p_{3-0} = \frac{10730}{182707} = 0.0587$
+
+$\hat_{p} = \frac{624 + 10730}{7144 + 182707} = 0.0598$
+
+```{r}
+x30 <- count_test[1, ]$missed_calls
+n30 <- count_test[1, ]$total_pitches
+p30 <- x30 / n30
+p30
+
+x00 <- count_test[2, ]$missed_calls
+n00 <- count_test[2, ]$total_pitches
+p00 <- x00 / n00
+p00
+
+phat <- (x30 + x00) / (n30 + n00)
+phat
+```
+
+SE = 0.0029
+
+```{r}
+se <- sqrt(phat*(1-phat)*(1/n30 + 1/n00))
+se
+```
+
+$z = \frac{0.0873 - 0.0587}{0.0029} = 10.0071$
+
+
+```{r}
+z <- (p30 - p00) / se
+z
+
+pval <- 2 * (1 - pnorm(abs(z)))
+pval
+```
+
+Since the p-value is smaller than 0.05, we reject the null hypothesis and conclude that there is a signficant difference in the missed call rate between 3-0 counts and 0-0 counts.
+
+# Run Expectancy (RE288)
+
+Create subset of columns for run expectancy in all game states including ball-strike counts - RE288.
+* 12 possible strike counts
+* 8 possible base states
+* 3 possible out states
+
+```{r}
+run_expectancy <- pitch_data_2025 %>% 
+  select(game_pk, at_bat_number, pitch_number, events, description, inning,
+         outs_when_up, on_1b, on_2b, on_3b, inning_topbot, bat_score, fld_score, 
+         balls, strikes)
+```
+
+Base-out states.
+
+```{r}
+run_expectancy <- run_expectancy %>%
+  mutate(
+    ball_strike = paste0(balls, '-', strikes),
+    base_state = paste0(
+      as.integer(!is.na(on_1b)),
+      as.integer(!is.na(on_2b)),
+      as.integer(!is.na(on_3b))
+    ),
+    base_out_state = paste(base_state, outs_when_up, sep = "_")
+  )
+```
+
+```{r}
+run_expectancy <- run_expectancy %>%
+  arrange(game_pk, inning, inning_topbot, at_bat_number, pitch_number) %>%
+  mutate(half_inning = paste(game_pk, inning, inning_topbot, sep = "_")) %>%
+  group_by(half_inning) %>%
+  mutate(
+    # Track cumulative runs scored *by the batting team* in this half-inning
+    runs_cum = bat_score - first(bat_score),
+
+    # The total runs scored in this half-inning (after it ends)
+    total_runs_in_half = max(bat_score, na.rm = TRUE) - first(bat_score),
+
+    # Runs left to score from this pitch to end of the half-inning
+    runs_to_end = total_runs_in_half - runs_cum
+  ) %>%
+  ungroup()
+
+# # should get 0 rows from this code
+# run_expectancy %>%
+#   group_by(game_pk, inning, inning_topbot) %>%
+#   summarize(
+#     min_bat = min(bat_score, na.rm = TRUE),
+#     max_bat = max(bat_score, na.rm = TRUE),
+#     min_runs_cum = min(runs_cum),
+#     max_runs_cum = max(runs_cum),
+#     any_negative = any(runs_cum < 0)
+#   ) %>%
+#   filter(any_negative)
+```
+
+Run expectancy table. Note that there are 289 rows returned. That is because on March 28th when the A's played the Mariners in Seattle, Gregory Santos issued a rare 5-ball walk to Seth Brown with 2 outs and no runners on base.
+
+```{r}
+run_expectancy_table <- run_expectancy %>%
+  group_by(base_out_state, ball_strike) %>%
+  summarize(run_expectancy = mean(runs_to_end, na.rm = TRUE)) %>%
+  ungroup()
+
+run_expectancy_table
+
+# write.csv(run_expectancy_table, 'run_expectancy_table.csv', row.names = FALSE)
+
+# run_expectancy %>% filter(ball_strike == '4-2')
+# 
+# run_expectancy %>% filter(game_pk == 778541 & at_bat_number == 42)
+# 
+# pitch_data_2025 %>% filter(game_pk == 778541 & at_bat_number == 42)
+```
+
