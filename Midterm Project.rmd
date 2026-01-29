@@ -1,0 +1,1095 @@
+---
+title: "Midterm Project"
+author: "Evan Wang"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+```{r}
+library(baseballr)
+library(tidyverse)
+library(purrr)
+library(scales)
+
+start2025 <- "2025-03-27"
+end2025 <- "2025-09-28"
+left_side <- -(17/2 + 2.9/2)/12
+right_side <- (17/2 + 2.9/2)/12
+```
+
+# Logan Webb
+
+First find Logan Webb's player ID.
+
+```{r}
+playerid_lookup(last_name = 'Webb', first_name = 'Logan')
+```
+
+Load in Logan Webb's pitch data for the 2025 season. Filter to pitches that were only called strikes or balls (exclude foul balls or balls put in play). 
+
+```{r}
+id <- 657277
+
+webb_2025 <- statcast_search_pitchers(start_date = start2025, 
+                                      end_date = end2025, pitcherid = id)
+
+webb_called <- webb_2025 %>%
+  select(-contains('deprecated')) %>% 
+  filter(description %in% c("called_strike", "ball")) %>%
+  mutate(umpire_call = ifelse(description == "called_strike", "Strike", "Ball"))
+```
+
+```{r}
+usage <- webb_2025 %>% 
+  group_by(pitch_name) %>% 
+  summarise(count = n(), usage = round(count / nrow(webb_2025) * 100, 2))
+
+usage
+```
+
+
+Create heat map of all called balls and strikes with a box representing the zone. Note that the strike zone heights are generic. The true strike zone depends on the height of the batter. The strike zone width is 17 inches plus the radius of half a baseball on either side. This is to account for the fact that strikes must be called when any part of the ball crosses the plate within the strike zone. Since the `plate_x` and `plate_y` likely measure the position of the center the ball, this adjustment must be made. The variables `left_side` and `right_side` were coded at the top. Note that this plot does not show which pitches were called strikes and which pitches were called balls.
+
+```{r warning=FALSE}
+ggplot(webb_called, aes(x = plate_x, y = plate_z)) +
+  stat_bin2d(bins = 20) +   
+  scale_fill_gradient(low = "lightblue", high = "red") +
+  geom_rect(aes(xmin = left_side, xmax = right_side, ymin = 1.5, ymax = 3.5), 
+            color = "black", fill = NA, linewidth = 1) +
+  geom_segment(aes(x = left_side/3, xend = left_side/3, y = 1.5, yend = 3.5),
+               color = "black", linetype = "dashed", linewidth = 0.6) +
+  geom_segment(aes(x = right_side/3, xend = right_side/3, y = 1.5, yend = 3.5),
+               color = "black", linetype = "dashed", linewidth = 0.6) +
+  geom_segment(aes(x = left_side, xend = right_side, y = 1.5 + (3.5 - 1.5)/3, 
+                   yend = 1.5 + (3.5 - 1.5)/3),
+               color = "black", linetype = "dashed", linewidth = 0.6) +
+  geom_segment(aes(x = left_side, xend = right_side, y = 1.5 + 2*(3.5 - 1.5)/3, 
+                   yend = 1.5 + 2*(3.5 - 1.5)/3),
+               color = "black", linetype = "dashed", linewidth = 0.6) +
+  coord_fixed() +
+  labs(title = "Called Pitch Density Catcher POV: Logan Webb (2025)",
+       x = "Horizontal Location (plate_x)",
+       y = "Vertical Location (plate_z)",
+       fill = 'Pitch Density') +
+  theme_classic()
+```
+
+Let's look at called strikes and balls by pitch type.
+
+```{r warning=FALSE, fig.width=10, fig.height=7}
+bot <- mean(webb_called$sz_bot)
+top <- mean(webb_called$sz_top)
+left <- -(17/12)/2
+right <- (17/12)/2
+
+ggplot(webb_called, aes(x = plate_x, y = plate_z, color = umpire_call)) +
+  geom_point() +
+  scale_color_manual(values = c("Ball" = "#041E42", "Strike" = "#BF0D3E")) +
+  geom_rect(aes(xmin = left, xmax = right, ymin = bot, ymax = top), 
+            color = "gray", fill = NA, linewidth = 0.4) +
+  coord_fixed() +
+  facet_wrap(~ pitch_name) +
+  labs(title = "Called Pitch Outcome by Pitch Type Catcher POV: Logan Webb (2025)",
+       subtitle = "Strike zone is an approximation",
+       x = "Horizontal Location (feet)",
+       y = "Vertical Location (feet)",
+       color = 'Outcome') +
+  theme_classic()
+```
+
+Create variable for call if every call was made by an automated strike zone. Then, create a variable that evaluates the umpire's call in game against the true strike zone call. This results in 4 outcomes: correct strikes, correct balls, missed strikes (called balls but actually strikes, unfavorable to pitchers), and missed balls (called strikes but actually balls, favorable to pitchers). 
+
+```{r}
+webb_called <- webb_called %>%
+  # filter(description %in% c("called_strike", "ball")) %>%
+  mutate(abs_call = ifelse(plate_x >= left_side & plate_x <= right_side & 
+                             plate_z >= sz_bot & plate_z <= sz_top, 
+                           "Strike", "Ball"),
+         call_result = case_when(
+           umpire_call == "Strike" & abs_call == "Strike" ~ "Correct Strike",
+           umpire_call == "Ball"   & abs_call == "Ball"   ~ "Correct Ball", 
+           umpire_call == "Ball"   & abs_call == "Strike" ~ "Missed Strike",
+           umpire_call == "Strike" & abs_call == "Ball"   ~ "Missed Ball")
+  )
+```
+
+Look at the 4 called pitch outcomes by pitch type for Webb. Note that the zone depicted is not the true zone but an estimation.
+
+```{r fig.width=9.5, fig.height=5}
+plot7 <- ggplot(webb_called, aes(x = plate_x, y = plate_z, color = call_result)) +
+  geom_point(size = 1) +
+  geom_rect(aes(xmin = left, xmax = right, ymin = bot, ymax = top), 
+            color = "gray", fill = NA, linewidth = 0.4) +
+  coord_fixed() +
+  facet_wrap(~ pitch_name) +
+  scale_color_manual(
+    values = c(
+      "Correct Strike" = "#BF0D3E",
+      "Correct Ball"   = "#041E42",
+      "Missed Strike"  = "yellow",
+      "Missed Ball"    = "blue"
+    )
+  ) +
+  labs(
+    # title = "Umpire vs ABS Calls by Pitch Type Catcher POV: Logan Webb (2025)",
+    x = "Horizontal Location (feet from middle of plate)",
+    y = "Vertical Location (feet)",
+    color = "Outcome"
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = c(1.17, 0.98),
+    legend.justification = c("right", "top")
+  )
+
+plot7
+
+# ggsave('Webb_pitches.png', plot = plot7, height = 5, width = 9.5, dpi = 300)
+```
+
+Let's look at all pitches by call outcome. Again note that the depicted zone is not the true zone. 
+
+```{r}
+# Plot: different colors for each outcome
+ggplot(webb_called, aes(x = plate_x, y = plate_z, color = call_result)) +
+  geom_point(alpha = 0.6) +
+  geom_rect(aes(xmin = left_side, xmax = right_side, ymin = 1.5, ymax = 3.5), 
+            color = "black", fill = NA, linewidth = 0.4) +
+  coord_fixed() +
+  scale_color_manual(
+    values = c(
+      "Correct Strike" = "#BF0D3E",
+      "Correct Ball"   = "#041E42",
+      "Missed Strike"  = "yellow",
+      "Missed Ball"    = "blue"
+    )
+  ) +
+  labs(
+    title = "Umpire vs ABS Calls Catcher POV: Logan Webb (2025)",
+    x = "Horizontal Location (plate_x)",
+    y = "Vertical Location (plate_z)",
+    color = "Outcome") +
+  theme_classic()
+```
+
+Let's create a summary dataframe that shows the counts of the 4 called pitch outcomes for each pitch type that Logan Webb throws as well as an overall result.
+
+```{r}
+# Step 1: Count each call_result per pitch type
+webb_summary <- webb_called %>%
+  group_by(pitch_name) %>%
+  count(call_result) %>%
+  pivot_wider(names_from = call_result, values_from = n, values_fill = 0) %>%
+  mutate(
+    correct_strike_pct = `Correct Strike` / (`Correct Strike` + `Missed Strike`),
+    correct_ball_pct   = `Correct Ball` / (`Correct Ball` + `Missed Ball`)
+  )
+
+overall <- webb_called %>%
+  count(call_result) %>%
+  pivot_wider(names_from = call_result, values_from = n, values_fill = 0) %>%
+  mutate(
+    pitch_name = "Overall",
+    correct_strike_pct = `Correct Strike` / (`Correct Strike` + `Missed Strike`),
+    correct_ball_pct   = `Correct Ball` / (`Correct Ball` + `Missed Ball`)
+  )
+
+# Step 3: Bind pitch-level and overall
+webb_summary <- bind_rows(webb_summary, overall) %>%
+  select(pitch_name, everything())
+
+webb_summary
+
+```
+
+
+# Pitchers with 2000 or more Pitches
+
+Gather data for pitchers with at least 2000 pitches in 2025.
+
+```{r}
+# pitch_min <- 2000
+# 
+# pitching_stats_2025 <- mlb_stats(
+#   stat_type = "season",
+#   player_pool = "All",
+#   stat_group = "pitching",
+#   season = 2025
+# )
+# 
+# # colnames(pitching_stats_2025)
+# 
+# qualified_pitchers <- pitching_stats_2025 %>%
+#   filter(number_of_pitches >= pitch_min) %>%
+#   select(player_id, player_first_name, player_last_name, season, innings_pitched,
+#          number_of_pitches, pitches_per_inning, era, strike_outs, base_on_balls,
+#          hit_by_pitch, earned_runs) %>%
+#   mutate(season = as.integer(season))
+```
+
+```{r}
+# qualified_pitchers <- qualified_pitchers %>%
+#   rowwise() %>%
+#   mutate(
+#     debut_season = {
+#       result <- playername_lookup(player_id)
+#       debut <- if (nrow(result) > 0) result$mlb_played_first[1] else NA
+#       message("Processed player: ", player_last_name, 
+#               " | debut_season: ", debut)
+#       debut
+#     },
+#     seasons_played = season - debut_season + 1
+#   ) %>%
+#   ungroup()
+# 
+# qualified_pitchers
+# 
+# write.csv(qualified_pitchers, 'qualified_pitchers_2025.csv', row.names = FALSE)
+```
+
+Gather 2025 pitch data for pitchers that qualify for at least 2000 pitches in 2025. Output written to csv file and code commented out after one run. 
+
+```{r}
+# # function to pull pitch data for a pitcher
+# get_pitch_data <- function(pitcher_id) {
+#   statcast_search_pitchers(start2025, end2025, pitcherid = pitcher_id)
+# }
+# 
+# # pull data for all qualified pitchers
+# pitch_data_2025 <- map_dfr(qualified_pitchers$player_id, get_pitch_data, .id = "pitcher_index")
+# 
+# write.csv(pitch_data_2025, 'pitch_data_2025_raw.csv', row.names = FALSE)
+```
+
+Don't forget to include starts made by Yamamoto and Imanaga in Japan on March 18th.
+
+```{r}
+# sum(qualified_pitchers$number_of_pitches) - nrow(pitch_data_2025)
+# 
+# # Yamamoto Japan start
+# yamamoto <- statcast_search_pitchers(start_date = "2025-03-18", 
+#                                      end_date = "2025-03-18", 
+#                                      pitcherid = 808967)
+# pitcher_index <- rep(4, nrow(yamamoto))
+# yamamoto_final <- cbind(pitcher_index, yamamoto)
+# pitch_data_2025 <- rbind(pitch_data_2025, yamamoto_final)
+# 
+# # Imanaga Japan start
+# imanaga <- statcast_search_pitchers(start_date = "2025-03-18", 
+#                                     end_date = "2025-03-18", 
+#                                     pitcherid = 684007)
+# pitcher_index <- rep(37, nrow(imanaga))
+# imanaga_final <- cbind(pitcher_index, imanaga)
+# pitch_data_2025 <- rbind(pitch_data_2025, imanaga_final)
+# 
+# sum(qualified_pitchers$number_of_pitches) - nrow(pitch_data_2025)
+# 
+# pitch_data_2025 <- pitch_data_2025 %>% select(-pitcher_index)
+#
+# write.csv(pitch_data_2025, 'pitch_data_2025_raw.csv', row.names = FALSE)
+```
+
+Filter data to only called pitches. Create variables for umpire call (either called strike or called ball), true strike based on ABS zone, and call result (4 outcomes). 
+
+```{r}
+# pitch_data_2025_called <- pitch_data_2025 %>%
+#   filter(description %in% c("called_strike", "ball")) %>%
+#   mutate(
+#     umpire_call = ifelse(description == "called_strike", "Strike", "Ball"),
+#     abs_call = ifelse(
+#       plate_x >= left_side & plate_x <= right_side &
+#       plate_z >= sz_bot & plate_z <= sz_top,
+#       "Strike", "Ball"
+#     ),
+#     call_result = case_when(
+#       umpire_call == "Strike" & abs_call == "Strike" ~ "Correct Strike",
+#       umpire_call == "Ball"   & abs_call == "Ball"   ~ "Correct Ball",
+#       umpire_call == "Ball"   & abs_call == "Strike" ~ "Missed Strike",
+#       umpire_call == "Strike" & abs_call == "Ball"   ~ "Missed Ball"
+#     )
+#   )
+# 
+# write.csv(pitch_data_2025_called, 'pitch_data_2025_called.csv', row.names = FALSE)
+```
+
+```{r}
+# pitch_data_2025_called <- read.csv('pitch_data_2025_called.csv')
+# 
+# violations <- pitch_data_2025_called %>%
+#   filter(description %in% c("called_strike", "ball"),
+#          is.na(plate_x) | is.na(plate_z) | is.na(sz_top) | is.na(sz_bot)) %>%
+#   group_by(player_name) %>%
+#   summarise(
+#     violations = n()
+#   ) %>%
+#   arrange(desc(violations))
+# 
+# violations
+# 
+# pitch_data_2025_clean <- pitch_data_2025_called %>%
+#   filter(description %in% c("called_strike", "ball"),
+#          !is.na(plate_x),
+#          !is.na(plate_z),
+#          !is.na(sz_top),
+#          !is.na(sz_bot))
+# 
+# nrow(pitch_data_2025_called) - nrow(pitch_data_2025_clean)
+```
+
+```{r}
+# pitcher_accuracy <- pitch_data_2025_clean %>%
+#   group_by(player_name, pitcher) %>%
+#   summarise(
+#     correct_strikes = sum(call_result == "Correct Strike"),
+#     missed_strikes  = sum(call_result == "Missed Strike"),
+#     correct_balls   = sum(call_result == "Correct Ball"),
+#     missed_balls    = sum(call_result == "Missed Ball"),
+#     correct_strike_pct = sum(call_result == "Correct Strike") /
+#                          sum(call_result %in% c("Correct Strike", "Missed Strike")),
+#     correct_ball_pct   = sum(call_result == "Correct Ball") /
+#                          sum(call_result %in% c("Correct Ball", "Missed Ball")),
+#     total_called_pitches = n()
+#   ) %>%
+#   arrange(correct_strike_pct)
+# 
+# write.csv(pitcher_accuracy, 'pitcher_accuracy.csv', row.names = FALSE)
+```
+
+# Pitcher Accuracy
+
+```{r}
+pitch_data_2025 <- read.csv('pitch_data_2025_raw.csv')
+call_summary <-read.csv('call_summary.csv')
+```
+
+*League-wide summmary*
+
+Out of all actual balls, umpires correctly called 92.76%. Out of all called strikes, umpires correctly called 91.42%. Is it surprising that correct strike percentage is lower than correct ball percentage? We can perform a two-proportion z-test to see if there is a signifcant difference. 
+
+```{r}
+call_summary
+```
+
+```{r}
+pitcher_accuracy <- read.csv('pitcher_accuracy.csv')
+qualified_pitchers <- read.csv('qualified_pitchers_2025.csv')
+
+pitcher_accuracy <- pitcher_accuracy %>% 
+  left_join(qualified_pitchers, by = c("pitcher" = "player_id"))
+```
+
+```{r}
+# sorted by ascending correct ball percentage
+correct_ball <- pitcher_accuracy %>% 
+  select(player_first_name, player_last_name, total_called_pitches, correct_balls, missed_balls, 
+         correct_ball_pct, seasons_played) %>%
+  mutate(player_name = paste(player_first_name, player_last_name)) %>% 
+  arrange(correct_ball_pct)
+
+correct_ball
+
+# sum(correct_ball$correct_balls) / (sum(correct_ball$correct_balls) + sum(correct_ball$missed_balls))
+```
+
+```{r}
+plot(correct_ball$seasons_played, correct_ball$correct_ball_pct)
+
+correlation <- cor(correct_ball$seasons_played, correct_ball$correct_ball_pct)
+correlation
+correlation^2
+```
+
+```{r fig.height = 3.5, fig.width = 5.5}
+correct_ball_1 <- head(correct_ball, 5)
+correct_ball_2 <- tail(correct_ball, 5)
+correct_ball_3 <- rbind(correct_ball_1, correct_ball_2)
+
+player_avg <- sum(correct_ball$correct_balls) / (sum(correct_ball$correct_balls) + sum(correct_ball$missed_balls))
+player_avg
+
+plot1 <- ggplot(correct_ball_3, aes(x = correct_ball_pct, y = reorder(player_name, -correct_ball_pct))) +
+  geom_col(fill = '#041E42') +
+  geom_text(aes(x = correct_ball_pct / 2, 
+                label = percent(correct_ball_pct, accuracy = 0.01)), 
+            size = 3, color = "white", hjust = 0.5) +
+  geom_vline(xintercept = player_avg, linetype = 'dashed', 
+             color = '#BF0D3E', size = 1) + 
+  # geom_hline(yintercept = 5.5, color = 'black', size = 1) + 
+  annotate('text', x = player_avg + 0.01, y = 6,
+           label = 'Average', size = 3, color = 'black', hjust = 'left') + 
+  scale_x_continuous(limits = c(0, 1),
+                     labels = scales::percent_format(accuracy = 0.01)) + 
+  labs(
+    # title = '10 Lowest Correct Ball Percentages', 
+    # subtitle = '2025 regular season, minimum 2000 pitches thrown',
+    x = 'Correct Ball Percentage',
+    y = 'Player Name') +
+  theme_classic()
+
+plot1
+
+# ggsave('Correct_Ball_Percentages.png', plot = plot1,
+#        height = 3.5, width = 5.5, dpi = 300)
+```
+
+## Strikes
+
+```{r}
+# sorted by ascending correct strike percentage
+correct_strike <- pitcher_accuracy %>% 
+  select(player_name, total_called_pitches, correct_strikes, missed_strikes, 
+         correct_strike_pct, seasons_played) %>%
+  arrange(correct_strike_pct)
+
+correct_strike
+
+sum(correct_strike$correct_strikes) / (sum(correct_strike$correct_strikes) + sum(correct_strike$missed_strikes))
+```
+
+```{r}
+plot(correct_strike$seasons_played, correct_strike$correct_strike_pct)
+
+correlation <- cor(correct_strike$seasons_played, correct_strike$correct_strike_pct)
+correlation
+correlation^2
+```
+
+```{r fig.height = 3.5, fig.width = 5.5}
+correct_strike_1 <- head(correct_strike, 10)
+
+plot2 <- ggplot(correct_strike_1, aes(x = correct_strike_pct, y = reorder(player_name, -correct_strike_pct))) +
+  geom_col(fill = '#BF0D3E') +
+  geom_text(aes(x = correct_strike_pct / 2, 
+                label = percent(correct_strike_pct, accuracy = 0.01)), 
+            size = 3, color = "white", hjust = 0.5) +
+  geom_vline(xintercept = call_summary$correct_strike_pct, linetype = 'dashed', 
+             color = 'black', size = 1) + 
+  annotate('text', x = call_summary$correct_strike_pct + 0.01, y = 5.5,
+           label = 'League', size = 3, color = 'black', hjust = 'left') + 
+  scale_x_continuous(limits = c(0,1), 
+                     labels = scales::percent_format(accuracy = 0.01)) + 
+  labs(title = '10 Lowest Correct Strike Percentages', 
+       subtitle = '2025 regular season, minimum 2000 pitches thrown',
+       x = 'Correct Strike Percentage',
+       y = 'Player Name') +
+  theme_classic()
+
+plot2
+
+# ggsave('10_Lowest_Correct_Strike_Percentages.png', plot = plot2,
+#        height = 3.5, width = 5.5, dpi = 300)
+```
+
+## Two Proportion Z Test for Correct Ball/Strike Percentage - League
+
+$H_{0}: p_{correct\_ball} = p_{correct\_strike}$ \
+$H_{A}: p_{correct\_ball} \neq p_{correct\_strike}$ \
+
+$x_{correct\_ball} = 229044$ \
+$n_{actual\_ball} = 246913$ \
+$p_{correct\_ball} = \frac{229044}{246913} = 0.9276$
+
+$x_{correct\_strike} = 97708$ \
+$n_{actual\_strike} = 106875$ \
+$p_{correct\_strke} = \frac{97708}{106875} = 0.9142$
+
+$\hat{p} = \frac{229044 + 97708}{246913 + 106875} = 0.9236$
+
+$SE = \sqrt{\frac{0.9276 \times (1-0.9276)}{246913} + \frac{0.9142 \times (1-0.9142)}{106875}} = 0.0010$
+
+$z = \frac{0.9276 - 0.9142}{0.0010} = 13.7790$ 
+
+```{r}
+pball <- call_summary$correct_ball / call_summary$actual_ball
+pstrike <- call_summary$correct_strike / call_summary$actual_strike
+
+phat <- (call_summary$correct_ball + call_summary$correct_strike) / (call_summary$actual_ball + call_summary$actual_strike)
+phat
+
+se <- sqrt(phat * (1-phat) * (1/call_summary$actual_ball + 1/call_summary$actual_strike))
+se
+
+z <- (pball - pstrike) / se
+z
+
+pval <- 2 * (1 - pnorm(abs(z)))
+pval
+```
+
+
+## Two Proportion Z Test for Correct Ball Percentage - Players
+
+$H_{0}$: $p_{Webb} = p_{Smith}$ \
+$H_{A}$: $p_{Webb} \neq p_{Smith}$ \
+
+```{r}
+webb <- correct_ball[1, ]
+webb
+
+smith <- correct_ball[nrow(correct_ball), ]
+smith
+```
+
+$x_{Webb} = 1015$ \
+$n_{Webb} = 1015 + 137 = 1152$ \
+$p_{Webb} = \frac{1015}{1152} = 0.8811$ \
+
+$x_{Smith} = 768$ \
+$n_{Smith} = 768 + 28 = 796$ \
+$p_{Smith} = \frac{768}{796} = 0.9648$ \
+
+$\hat{p} = \frac{1015 + 768}{1152 + 796} = 0.9153$
+
+```{r}
+ballsWebb <- webb$correct_balls
+missedWebb <- webb$missed_balls
+nWebb <- ballsWebb + missedWebb
+pWebb <- ballsWebb/nWebb
+pWebb
+
+ballsSmith <- smith$correct_balls
+missedSmith <- smith$missed_balls
+nSmith <- ballsSmith + missedSmith
+pSmith <- ballsSmith/nSmith
+pSmith
+
+phat <- (ballsWebb + ballsSmith)/(nWebb + nSmith)
+phat
+```
+
+SE = $\sqrt{0.9153 \times (1-0.9153) \times (\frac{1}{1152} + \frac{1}{796})} = 0.0128$
+
+```{r}
+se <- sqrt(phat*(1-phat)*(1/nWebb + 1/nSmith))
+se
+```
+
+$z = \frac{0.8811 - 0.9648}{0.0128}$
+
+```{r}
+z <- (pWebb - pSmith) / se
+z
+
+pval <- 2 * (1 - pnorm(abs(z)))
+pval
+```
+
+Since the p-value of 6.76*10^(-11) is smaller than 0.05, we can reject the null hypothesis and conclude that there is a significant difference between the correct ball proportion for Webb and Smith. 
+
+95% Confidence Interval 
+
+*must use non-pooled SE*
+
+$z_{0.05 / 2} = 1.96$
+
+$(0.8832 - 0.9539) \pm 1.96 \times 0.0116 = (-0.1064, -0.0611)$
+
+```{r}
+confidence_level <- 0.95
+significance_level <- 1 - confidence_level
+crit_z <- qnorm(1 - significance_level/2)
+crit_z
+
+se_ci <- sqrt((pWebb * (1-pWebb))/nWebb + (pSmith * (1-pSmith))/nSmith)
+se_ci
+
+(pWebb - pSmith) - crit_z * se_ci
+(pWebb - pSmith) + crit_z * se_ci
+```
+
+Since the 95% confidence interval does not contain 0, we can conclude that the difference in the correct ball proportions between Webb and Smith is significantly different with 95% confidence. 
+
+# Run Expectancy Calculation
+
+Restart with pitch_data_2025 that includes all pitches, even those resulting in foul balls or plays. 
+
+```{r}
+drop_cols <- c("release_pos_x", "release_pos_z", "spin_dir",
+               "spin_rate_deprecated", "break_angle_deprecated",
+               "break_length_deprecated", "game_type", "stand", "p_throws",
+               "game_year", "tfs_deprecated", "tfs_zulu_deprecated",
+               "umpire", "sv_id", "vx0", "vy0", "vz0", "ax", "ay", "az",
+               "hit_distance_sc", "launch_speed", "launch_angle", 
+               "effective_speed", "release_spin_rate", "release_extension",
+               "fielder_2", "fielder_3", "fielder_4", "fielder_5", "fielder_6",
+               "fielder_7", "fielder_8", "fielder_9", "release_pos_y",
+               "estimated_ba_using_speedangle", 
+               "estimated_woba_using_speedangle", "woba_value", "woba_denom",
+               "babip_value", "iso_value", "launch_speed_angle",
+               "if_fielding_alignment", "of_fielding_alignment", "spin_axis",
+               "delta_home_win_exp", "delta_run_exp", "bat_speed",
+               "swing_length", "estimated_slg_using_speedangle",
+               "delta_pitcher_run_exp", "hyper_speed", "home_score_diff",
+               "bat_score_diff", "home_win_exp", "bat_win_exp", 
+               "age_pit_legacy", "age_bat_legacy", "age_pit", "age_bat",
+               "n_thruorder_pitcher", "n_priorpa_thisgame_player_at_bat",
+               "pitcher_days_since_prev_game", "batter_days_since_prev_game",
+               "pitcher_days_until_next_game", "batter_days_until_next_game",
+               "api_break_z_with_gravity", "api_break_x_arm",
+               "api_break_x_batter_in", "arm_angle", "attack_angle",
+               "attack_direction", "swing_path_tilt",
+               "intercept_ball_minus_batter_pos_x_inches",
+               "intercept_ball_minus_batter_pos_y_inches")
+
+qualified_missed <- pitch_data_2025 %>%
+  mutate(
+    # true if pitch is called by umpire, otherwise false
+    called_pitch = description %in% c("called_strike", "ball"),
+    correct_call = case_when(
+      # correct strike call
+      called_pitch & type == "S" & (plate_x >= left_side & 
+                                      plate_x <= right_side & 
+                                      plate_z >= sz_bot & 
+                                      plate_z <= sz_top) ~ TRUE,
+      # correct ball call
+      called_pitch & type == "B" & !(plate_x >= left_side &
+                                       plate_x <= right_side &
+                                       plate_z >= sz_bot &
+                                       plate_z <= sz_top) ~ TRUE,
+      # missed call
+      called_pitch ~ FALSE,
+      # pitches not called by umpire
+      TRUE ~ NA
+    ),
+    missed_call = if_else(called_pitch & !correct_call, TRUE, FALSE, 
+                          missing = FALSE)
+  ) %>% 
+  select(-all_of(drop_cols))
+```
+
+Group by game id, at bat number and pitcher to sort pitches correctly. Then, create a column for ball-strike count and base-out scenarios.
+
+```{r}
+qualified_missed <- qualified_missed %>%
+  group_by(game_pk, at_bat_number, pitcher) %>%
+  arrange(game_pk, desc(at_bat_number), desc(pitch_number)) %>%
+  mutate(
+    ball_strike = paste0(balls, "-", strikes),
+    base_state = paste0(
+      as.integer(!is.na(on_1b)),
+      as.integer(!is.na(on_2b)),
+      as.integer(!is.na(on_3b))
+    ),
+    base_out_state = paste(base_state, outs_when_up, sep = "_")
+  ) %>%
+  ungroup()
+
+qualified_missed <- qualified_missed %>% 
+  filter(!is.na(plate_x),
+         !is.na(plate_z),
+         !is.na(sz_top),
+         !is.na(sz_bot))
+```
+
+On which counts are umpires most likely to miss calls? I hypothesize 3-0 counts and am proven correct.
+
+```{r}
+missed_by_count <- qualified_missed %>%
+  filter(called_pitch) %>% 
+  group_by(ball_strike) %>%
+  summarize(
+    total_pitches = n(),
+    correct_calls = sum(correct_call, na.rm = TRUE),
+    missed_calls = sum(missed_call, na.rm = TRUE),
+    correct_strikes = sum(description == 'called_strike' & correct_call, na.rm = TRUE),
+    missed_strikes = sum(description == 'ball' & missed_call, na.rm = TRUE),
+    correct_balls = sum(description == 'ball' & correct_call, na.rm = TRUE), 
+    missed_balls   = sum(description == 'called_strike' & missed_call, na.rm = TRUE),
+    missed_call_rate = missed_calls / total_pitches,
+    missed_strike_rate = missed_strikes / (correct_strikes + missed_strikes),
+    missed_ball_rate = missed_balls / (correct_balls + missed_balls),
+    correct_call_percentage = 1 - missed_call_rate,
+    correct_strike_percentage = 1 - missed_strike_rate,
+    correct_ball_percentage = 1 - missed_ball_rate
+  ) 
+  # select(ball_strike, correct_call_percentage, correct_strike_percentage, correct_ball_percentage)
+
+missed_by_count
+```
+
+```{r}
+strike_counts_matrix <- rbind(
+  Correct = missed_by_count$correct_strikes,
+  Missed = missed_by_count$missed_strikes
+)
+
+colnames(strike_counts_matrix) <- missed_by_count$ball_strike
+
+strike_counts_matrix
+
+chi_strike <- chisq.test(strike_counts_matrix)
+
+chi_strike
+# chi_strike$expected
+# chi_strike$observed
+
+# chi_strike$observed / sum(chi_strike$observed)
+# chi_strike$expected / sum(chi_strike$expected)
+
+# where missed calls occur
+# prop.table(chi_strike$observed, margin = 1)
+# prop.table(chi_strike$expected, margin = 1)
+
+# accuracy rates by count
+prop.table(chi_strike$observed, margin = 2)
+prop.table(chi_strike$expected, margin = 2)
+
+# sum(correct_strike$correct_strikes) / (sum(correct_strike$correct_strikes) + sum(correct_strike$missed_strikes))
+``` 
+
+```{r}
+ball_counts_matrix <- rbind(
+  Correct = missed_by_count$correct_balls,
+  Missed = missed_by_count$missed_balls
+)
+
+colnames(ball_counts_matrix) <- missed_by_count$ball_strike
+
+ball_counts_matrix
+
+chi_ball <- chisq.test(ball_counts_matrix)
+
+chi_ball
+# chi_ball$expected
+# chi_ball$observed
+# 
+# chi_ball$observed / sum(chi_ball$observed)
+# chi_ball$expected / sum(chi_ball$expected)
+
+# where missed calls occur
+# prop.table(chi_ball$observed, margin = 1)
+# prop.table(chi_ball$expected, margin = 1)
+
+# accuracy rates by count
+prop.table(chi_ball$observed, margin = 2)
+prop.table(chi_ball$expected, margin = 2)
+```
+
+```{r}
+run_expectancy_table <- read.csv('run_expectancy_table.csv')
+```
+
+```{r fig.width = 8, fig.height = 7}
+run_expectancy_table <- run_expectancy_table %>% 
+  filter(ball_strike != '4-2') %>% 
+  mutate(base = str_split_fixed(base_out_state, '_', 2)[, 1],
+         out = str_split_fixed(base_out_state, '_', 2)[, 2],
+         text_color = ifelse(run_expectancy < 1 | run_expectancy > 1.5, 
+         'white', 'black'))
+
+run_expectancy_table$base <- factor(run_expectancy_table$base, levels = rev(sort(unique(run_expectancy_table$base))))
+run_expectancy_table
+
+plot3 <- ggplot(data = run_expectancy_table, mapping = aes(x = ball_strike, y = base)) +
+  geom_tile(aes(fill = run_expectancy)) +
+  geom_text(aes(label = round(run_expectancy, 3), color = text_color), size = 3) +
+  scale_fill_gradient2(low = '#041E42', mid = 'white', high = '#BF0D3E', midpoint = 1.25) +
+  scale_color_identity() + 
+  facet_wrap(~ out, ncol = 1) + 
+  labs(
+    # title = 'Run Expectancy by Base, Out, and Ball-Strike State (RE288)',
+       x = 'Ball-Strike Count',
+       y = 'Base State',
+       fill = 'Run Expectancy') +
+  theme_classic() +
+  theme(legend.position = 'none')
+
+plot3
+
+# ggsave('RE288_Tables.png', plot = plot3, height = 8, width = 7, dpi = 300)
+```
+
+```{r}
+pitchers_re <- qualified_missed %>% 
+  left_join(run_expectancy_table, by = c('base_out_state', 'ball_strike'))
+
+head(pitchers_re)
+```
+
+```{r}
+pitchers_re_next <- pitchers_re %>%
+  arrange(game_pk, inning, at_bat_number, pitch_number) %>% 
+  group_by(game_pk, inning) %>%
+  mutate(
+    next_run_expectancy = lead(run_expectancy, default = 0),
+    runs_scored = post_bat_score - bat_score,
+    delta_re = (next_run_expectancy - run_expectancy) + runs_scored
+  ) %>% 
+  ungroup()
+
+head(pitchers_re_next, 7)
+```
+
+
+```{r}
+missed_call_impact <- pitchers_re_next %>%
+  filter(called_pitch) %>%  # Only called balls/strikes
+  group_by(missed_call, description) %>%
+  summarize(
+    n = n(),
+    avg_delta_re = mean(delta_re, na.rm = TRUE),
+    total_delta_re = sum(delta_re, na.rm = TRUE)
+  )
+
+missed_call_impact
+```
+
+```{r}
+re_by_count <- pitchers_re_next %>%
+  filter(called_pitch, missed_call) %>%
+  group_by(ball_strike, description) %>%
+  summarize(
+    n = n(),
+    avg_run_value = mean(delta_re, na.rm = TRUE)
+  )
+
+re_by_count
+```
+
+```{r}
+pitchers_re_missed <- pitchers_re_next %>%
+  filter(called_pitch, missed_call) %>%
+  group_by(player_name, pitcher, description) %>%
+  summarize(
+    n = n(),
+    sum_run_value = sum(delta_re, na.rm = TRUE)
+  ) %>% 
+  ungroup() 
+
+pitchers_re_missed <- pitchers_re_missed %>% 
+  pivot_wider(names_from = description, values_from = c('n', 'sum_run_value'))
+
+pitchers_re_missed <- pitchers_re_missed %>% 
+  mutate(total_run_value = sum_run_value_ball + sum_run_value_called_strike)
+  
+pitchers_re_missed %>% arrange(total_run_value)
+```
+
+```{r}
+qualified_pitchers <- read.csv('qualified_pitchers_2025.csv')
+
+# join player stats
+pitchers_re_stats <- pitchers_re_missed %>% 
+  left_join(qualified_pitchers, by = c("pitcher" = "player_id"))
+
+pitchers_re_stats <- pitchers_re_stats %>% 
+  mutate(player_name2 = paste(player_first_name, player_last_name))
+
+pitchers_re_stats
+```
+
+```{r}
+league_runs_2025 <- 21614
+league_er_2025 <- 19871
+runs_ratio <- league_er_2025 / league_runs_2025
+
+pitchers_re_stats <- pitchers_re_stats %>% 
+  mutate(total_run_value_adj = total_run_value * runs_ratio,
+         whole_innings = floor(innings_pitched),
+         partial_innings = (innings_pitched - whole_innings) * 10,
+         total_outs = whole_innings * 3 + partial_innings,
+         missed_call_runs_per_9 = (total_run_value / (total_outs / 3)) * 9,
+         missed_call_runs_per_9_adj = (total_run_value_adj / (total_outs / 3)) * 9,
+         era_adj = era - missed_call_runs_per_9_adj,
+         )
+
+pitchers_condensed <- pitchers_re_stats %>% 
+  select(player_name2, era, era_adj, missed_call_runs_per_9_adj,
+         total_run_value) %>% 
+  arrange(missed_call_runs_per_9_adj)
+
+pitchers_condensed
+```
+
+```{r}
+league_ip_2025 <- 43075
+league_era_2025 <- (league_er_2025 / league_ip_2025) * 9
+league_era_2025
+
+pitchers_condensed <- pitchers_condensed %>% 
+  mutate(era_plus = 100 * (league_era_2025 / era),
+         era_plus_adj = 100 * (league_era_2025 / era_adj))
+
+# write.csv(pitchers_condensed, 'pitchers_final.csv', row.names = FALSE)
+```
+
+```{r fig.height = 5, fig.width = 7}
+mean_adj <- mean(pitchers_condensed$missed_call_runs_per_9_adj)
+
+plot4 <- ggplot(pitchers_condensed, aes(x = missed_call_runs_per_9_adj)) + 
+  geom_histogram(bins = 20, color = 'white', fill = '#BF0D3E') +
+  geom_vline(xintercept = mean_adj, linetype = 'dashed', color = '#041E42', size = 1) + 
+  annotate('text', x = mean_adj - 0.08, y = 12, 
+           label = paste('Average:', round(mean_adj, 2)), 
+           size = 4, 
+           color = '#041E42', hjust = 'left') +
+  labs(x = 'ERA Adjustment', y = 'Count') + 
+  theme_classic() 
+
+plot4
+
+# ggsave('ERA_Adjustment_Histogram.png', plot = plot4,
+#        height = 5, width = 7, dpi = 300)
+```
+
+```{r}
+ggplot(head(pitchers_condensed, 10)) +
+  geom_col(aes(x = era_adj, 
+               y = reorder(player_name2,
+                           -missed_call_runs_per_9_adj),
+               fill = 'ERA Adjusted')) +
+  geom_col(aes(x = era,
+               y = reorder(player_name2, missed_call_runs_per_9_adj),
+               fill = 'ERA')) +
+  scale_fill_manual(values = c('ERA' = '#041E42', 
+                               'ERA Adjusted' = '#BF0D3E',
+                               name = 'Metric')) +
+  labs(title = 'ERA and Adjusted ERA', 
+       x = 'ERA', y = 'Player Name') +
+  theme_classic()
+```
+
+```{r fig.height = 7, fig.width = 7}
+plot5 <- ggplot(head(pitchers_condensed, 20), 
+       aes(y = reorder(player_name2, 
+                       -missed_call_runs_per_9_adj))) + 
+  geom_segment(aes(x = era_adj, xend = era, 
+                   yend = player_name2, y = player_name2),
+               color = '#BF0D3E', size = 1) +
+  geom_point(aes(x = era_adj, color = 'Expected ERA'), size = 2.5) +
+  geom_point(aes(x = era, color = 'Actual ERA'), size = 2.5) + 
+  geom_text(aes(x = era_adj + 0.25,
+                label = sprintf("+%.2f",
+                                -missed_call_runs_per_9_adj)),
+            size = 4, color = '#BF0D3E') + 
+  scale_color_manual(name = 'Metric',
+                     values = c('Expected ERA' = '#BF0D3E',
+                                'Actual ERA' = '#041E42')) +
+  scale_x_continuous(labels = scales::number_format(accuracy = 0.01)) + 
+  labs(
+    # title = '10 Largest Delta RE288 Adjustments',
+    #    subtitle = 'On a per 9 innings basis to match ERA',
+       x = 'ERA',
+       y = 'Player Name') + 
+  theme_classic()
+
+plot5
+
+# ggsave('ERA_And_Adjusted_ERA.png', plot = plot5,
+#        height = 8, width = 8, dpi = 300)
+```
+
+```{r fig.height = 5, fig.width = 8}
+plot5_10 <- ggplot(head(pitchers_condensed, 10), 
+       aes(y = reorder(player_name2, 
+                       -missed_call_runs_per_9_adj))) + 
+  geom_segment(aes(x = era_adj, xend = era, 
+                   yend = player_name2, y = player_name2),
+               color = '#BF0D3E', size = 1) +
+  geom_point(aes(x = era_adj, color = 'Expected ERA'), size = 2.5) +
+  geom_point(aes(x = era, color = 'Actual ERA'), size = 2.5) + 
+  geom_text(aes(x = era_adj + 0.25,
+                label = sprintf("+%.2f",
+                                -missed_call_runs_per_9_adj)),
+            size = 4, color = '#BF0D3E') + 
+  scale_color_manual(name = 'Metric',
+                     values = c('Expected ERA' = '#BF0D3E',
+                                'Actual ERA' = '#041E42')) +
+  scale_x_continuous(labels = scales::number_format(accuracy = 0.01)) + 
+  labs(
+    # title = '10 Largest Delta RE288 Adjustments',
+    #    subtitle = 'On a per 9 innings basis to match ERA',
+       x = 'ERA',
+       y = 'Player Name') + 
+  theme_classic()
+
+plot5_10
+
+# ggsave('Dumbbell_ERA.png', plot = plot5_10,
+#        height = 5, width = 8, dpi = 300)
+```
+
+```{r fig.height = 6, fig.width = 6}
+plot6 <- ggplot(head(pitchers_condensed, 20), 
+       aes(y = reorder(player_name2, 
+                       -missed_call_runs_per_9_adj))) + 
+  geom_segment(aes(x = era_adj, xend = era, 
+                   yend = player_name2, y = player_name2),
+               color = '#BF0D3E') +
+  geom_point(aes(x = era_adj, color = 'ERA Adjusted'), size = 2) +
+  geom_text(aes(x = era - 0.25, 
+                label = sprintf("%.2f", era)),
+            size = 3, color = '#041E42') +
+  geom_point(aes(x = era, color = 'Actual ERA'), size = 2) + 
+  geom_text(aes(x = era_adj + 0.25,
+                label = sprintf("%.2f", era_adj)),
+            size = 3, color = '#BF0D3E') + 
+  scale_color_manual(name = 'Metric',
+                     values = c('ERA Adjusted' = '#BF0D3E',
+                                'Actual ERA' = '#041E42')) +
+  scale_x_continuous(limits = c(2.50, 6.50),
+                     labels = scales::number_format(accuracy = 0.01)) + 
+  labs(title = 'ERA and Adjusted ERA',
+       subtitle = 'Top 20 increases to ERA, minimum 2000 pitches thrown in 2025',
+       x = 'ERA',
+       y = 'Player Name') + 
+  theme_classic()
+
+plot6
+
+# ggsave('ERA_And_Adjusted_ERA_2.png', plot = plot6, dpi = 300)
+```
+
+## Investigation
+
+Case: when a ball is called incorrectly but the delta_re is negative because a runner on base was caught stealing or picked off.
+
+```{r}
+pitchers_re_next %>% 
+  filter(player_name == 'deGrom, Jacob', 
+         game_pk == 777282, 
+         at_bat_number == 17
+         # description == 'ball', 
+         # called_pitch, 
+         # missed_call
+         )
+  # select(player_name, game_pk, at_bat_number, pitch_number, description, 
+  #        missed_call, ball_strike, base_out_state, run_expectancy, 
+  #        next_run_expectancy, runs_scored, delta_re)
+```
+
+# Logistic Regression Model
+
+Can a model be built to predict missed calls?
+
+```{r}
+library(caret)
+```
+
+```{r}
+train_data <- qualified_missed %>% 
+  filter(called_pitch) %>% 
+  left_join(qualified_pitchers, by = c("pitcher" = "player_id")) %>% 
+  select(plate_x, plate_z, release_speed, ball_strike, base_out_state,
+         outs_when_up, missed_call, seasons_played) %>% 
+  mutate(missed_call = ifelse(missed_call, 1, 0)) %>% 
+  drop_na()
+         
+model <- glm(missed_call ~ plate_x + plate_z + release_speed +
+             factor(ball_strike) + factor(base_out_state) + seasons_played,
+             data = train_data, family = "binomial")
+summary(model)
+```
+
+```{r}
+train_data$logit <- predict(model)
+train_data$prob <- exp(train_data$logit) / (1 + exp(train_data$logit))
+hist(train_data$prob)
+train_data$pred <- ifelse(train_data$prob > 0.5, 1, 0)
+train_data$correct_pred <- ifelse(train_data$missed_call == train_data$pred, 1, 0)
+
+confusionMatrix(as.factor(train_data$pred), as.factor(train_data$missed_call), positive = '1')
+```
+
